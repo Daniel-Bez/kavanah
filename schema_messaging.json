@@ -1,0 +1,34 @@
+{
+  "domain": "messaging",
+  "intents": {
+    "send_message": {
+      "required": ["person", "message_text"],
+      "entities": {
+        "person": {},
+        "transport_name": { "enum": ["whatsapp", "telegram", "instagram", "tiktok", "sms"] },
+        "message_text": {},
+        "date": {},
+        "time": {}
+      }
+    },
+    "reply_message": {
+      "required": ["person", "message_text"],
+      "entities": {
+        "person": {},
+        "transport_name": { "enum": ["whatsapp", "telegram", "instagram", "tiktok", "sms"] },
+        "message_text": {},
+        "date": {},
+        "time": {}
+      }
+    },
+    "read_messages": {
+      "required": [],
+      "entities": {
+        "person": {},
+        "transport_name": { "enum": ["whatsapp", "telegram", "instagram", "tiktok", "sms"] },
+        "date": {},
+        "time": {}
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Model artifacts (too large for git: GGUF files are ~1 GB each)
+models/
+*.gguf
+
+# Local tooling
+llama.cpp/
+
+# OS
+Thumbs.db
+
+# Raw collected data: contains submitter IPs and tokens, never publish
+data/raw/
