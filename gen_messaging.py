@@ -37,6 +37,14 @@ SEND_TEMPLATES = [
 OPEN_APPS = [("הוואצאפ", "whatsapp"), ("הטלגרם", "telegram")]
 OPEN_VERBS = [("תפתח", "תשלח"), ("תפתחי", "תשלחי")]
 
+#reply: verbs must agree in gender, and the pronoun follows the recipient kind
+REPLY_VERBS = [("תענה", "תגיד"), ("תעני", "תגידי")]
+PRONOUNS = {"male": "לו", "female": "לה", "plural": "להם"}
+
+#read: no message content, person and app are optional
+READ_VERBS = ["תראה", "תקרא", "תבדוק", "תראי", "תקראי", "תבדקי"]
+WROTE = {"male": "כתב", "female": "כתבה", "plural": "כתבו"}
+
 #relative frequency per transport
 TRANSPORT_WEIGHTS = {None: 3, "whatsapp": 2, "telegram": 2, "instagram": 1, "tiktok": 1, "sms": 1}
 
@@ -69,21 +77,33 @@ def eval_strings():
     return prompts, texts
 
 
-def make_action(name, transport, message):
+def make_action(name, transport, message, intent="send_message"):
     entities = {"person": name}
     if transport:
         entities["transport_name"] = transport
     entities["message_text"] = message
-    return {"domain": "messaging", "intent": "send_message", "entities": entities}
+    return {"domain": "messaging", "intent": intent, "entities": entities}
+
+
+def make_read_action(name, transport):
+    entities = {}
+    if name:
+        entities["person"] = name
+    if transport:
+        entities["transport_name"] = transport
+    return {"domain": "messaging", "intent": "read_messages", "entities": entities}
 
 
 def all_rows():
     """Yield every unique (prompt, action) pair from the templates."""
     seen = set()
     eval_prompts, eval_texts = eval_strings()
+    eval_set = {" ".join(p.split()) for p in eval_prompts}
 
     def emit(prompt, action):
         prompt = " ".join(prompt.split())  # collapse double spaces from empty slots
+        if prompt in eval_set:
+            return None
         if prompt not in seen:
             seen.add(prompt)
             return prompt, action
@@ -91,6 +111,10 @@ def all_rows():
 
     def leaks(spoken, sent):
         return sent in eval_texts or any(s in p for p in eval_prompts for s in (spoken, sent))
+
+    def clashes(name, spoken, sent):
+        base = name[1:] if name.startswith("ה") else name
+        return base in spoken or base in sent
 
     for template, verbs, side in [
         *[(t, SEND_VERBS, "spoken") for t in SEND_TEMPLATES],
@@ -102,7 +126,7 @@ def all_rows():
         slots = TRANSPORTS if "{phrase}" in template else [("", None)]
         for verb, (name, kind), (phrase, transport) in product(verbs, NAMES, slots):
             for spoken, sent in message_pairs(kind):
-                if leaks(spoken, sent):
+                if leaks(spoken, sent) or clashes(name, spoken, sent):
                     continue
                 message = spoken if side == "spoken" else sent
                 row = emit(
@@ -114,7 +138,7 @@ def all_rows():
 
     for (app, transport), (open_verb, send_verb), (name, kind) in product(OPEN_APPS, OPEN_VERBS, NAMES):
         for spoken, sent in message_pairs(kind):
-            if leaks(spoken, sent):
+            if leaks(spoken, sent) or clashes(name, spoken, sent):
                 continue
             row = emit(
                 f"{open_verb} את {app} ו{send_verb} הודעה {to_name(name)} ש{spoken}",
@@ -122,6 +146,29 @@ def all_rows():
             )
             if row:
                 yield row
+
+    # reply_message, pronoun follows the recipient
+    for (reply_verb, say_verb), (name, kind), (phrase, transport) in product(REPLY_VERBS, NAMES, TRANSPORTS):
+        for spoken, sent in message_pairs(kind):
+            if leaks(spoken, sent) or clashes(name, spoken, sent):
+                continue
+            row = emit(
+                f"{reply_verb} {to_name(name)} {phrase} ו{say_verb} {PRONOUNS[kind]} ש{spoken}",
+                make_action(name, transport, sent, intent="reply_message"),
+            )
+            if row:
+                yield row
+
+    # read_messages, no message content
+    for verb, (name, kind), (phrase, transport) in product(READ_VERBS, NAMES, TRANSPORTS):
+        wrote = "כתב" if name == "הצוות" else WROTE[kind]
+        row = emit(f"{verb} לי מה {name} {wrote} {phrase}", make_read_action(name, transport))
+        if row:
+            yield row
+    for verb, (phrase, transport) in product(READ_VERBS, TRANSPORTS):
+        row = emit(f"{verb} לי את ההודעות {phrase}", make_read_action(None, transport))
+        if row:
+            yield row
 
 
 def sample_by_weights(rows, count, weights, rng):
@@ -146,6 +193,20 @@ def sample_by_weights(rows, count, weights, rng):
     return picked[:count]
 
 
+def sample_balanced(rows, count, rng):
+    """Split the count evenly across intents, then follow TRANSPORT_WEIGHTS inside each."""
+    by_intent = {}
+    for row in rows:
+        by_intent.setdefault(row[1]["intent"], []).append(row)
+
+    picked = []
+    for i, bucket in enumerate(by_intent.values()):
+        n = count // len(by_intent) + (1 if i < count % len(by_intent) else 0)
+        picked += sample_by_weights(bucket, n, TRANSPORT_WEIGHTS, rng)
+    rng.shuffle(picked)
+    return picked[:count]
+
+
 def main():
     rng = random.Random(SEED)
     schema = load_schema("messaging")
@@ -154,7 +215,7 @@ def main():
     if COUNT > len(rows):
         raise SystemExit(f"COUNT={COUNT} but only {len(rows)} unique combinations exist")
 
-    sampled = sample_by_weights(rows, COUNT, TRANSPORT_WEIGHTS, rng)
+    sampled = sample_balanced(rows, COUNT, rng)
 
     problems = []
     for prompt, action in sampled:
